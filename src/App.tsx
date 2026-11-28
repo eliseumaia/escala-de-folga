@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   Calendar, Printer, Users, UserPlus, 
   Trash2, Edit2, Check, X, Building, ChefHat, Utensils, MessageSquare, Send,
-  CheckCircle2, AlertCircle, RefreshCw
+  CheckCircle2, AlertCircle, RefreshCw, Lock, LockOpen
 } from 'lucide-react';
 import { format, getDaysInMonth, startOfMonth, addDays, isToday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -40,6 +40,7 @@ const statusOpcoes: StatusOption[] = [
   { id: 'suspensao', label: 'Suspensão', short: 'SP', colorClass: 'bg-white', textColor: 'text-amber-800' },
   { id: 'ferias', label: 'Férias', short: 'FE', colorClass: 'bg-white', textColor: 'text-emerald-700' },
   { id: 'afastado', label: 'Afastado', short: 'AF', colorClass: 'bg-white', textColor: 'text-slate-500' },
+  { id: 'extra', label: 'Extra', short: 'E', colorClass: 'bg-white', textColor: 'text-cyan-700' },
 ];
 
 // --- Helper Components ---
@@ -84,12 +85,18 @@ export default function App() {
   const [editingFunc, setEditingFunc] = useState<Funcionario | null>(null);
   const [tempUserForm, setTempUserForm] = useState({ username: '', password: '' });
 
+  // Edit Lock State — always starts as false (locked) on load
+  const [isEditMode, setIsEditMode] = useState(false);
+
   // Sync States
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
 
   // Computed Values
   const currentMesAno = format(mesSelecionado, 'yyyy-MM');
+  const countFolgas = (funcId: string) => {
+    return dias.filter((_, idx) => escala[`${funcId}-${idx + 1}`] === 'folga').length;
+  };
   const currentMessageKey = `chat-${lojaSelecionada}-${deptoSelecionado}-${currentMesAno}`;
   const threadAtual = mensagens[currentMessageKey] || [];
   const tableBorderClass = 'border-black';
@@ -153,17 +160,36 @@ export default function App() {
          else setSetoresCozinha(sets);
       }
 
-      // 3. Escala
-      const { data: esc } = await supabase
-        .from('escala')
-        .select('*')
-        .eq('mes_ano', currentMesAno);
-      if (esc) {
-         const mapped: Record<string, string> = {};
-         esc.forEach((item: any) => {
-           mapped[`${item.func_id}-${item.dia}`] = item.status;
-         });
-         setEscala(mapped);
+      // 3. Escala (filtrada pelos funcionários visíveis e paginada para não cortar em 1000 linhas)
+      const funcIds = (funcs || []).map((f: Funcionario) => f.id);
+      if (funcIds.length === 0) {
+        setEscala({});
+      } else {
+        const pageSize = 1000;
+        let from = 0;
+        const allEsc: any[] = [];
+
+        while (true) {
+          const { data: escPage, error: escError } = await supabase
+            .from('escala')
+            .select('*')
+            .eq('mes_ano', currentMesAno)
+            .in('func_id', funcIds)
+            .range(from, from + pageSize - 1);
+
+          if (escError) throw escError;
+          if (!escPage || escPage.length === 0) break;
+
+          allEsc.push(...escPage);
+          if (escPage.length < pageSize) break;
+          from += pageSize;
+        }
+
+        const mapped: Record<string, string> = {};
+        allEsc.forEach((item: any) => {
+          mapped[`${item.func_id}-${item.dia}`] = item.status;
+        });
+        setEscala(mapped);
       }
 
       // 4. Mensagens
@@ -285,6 +311,7 @@ export default function App() {
   };
 
   const handleStatusClick = async (funcId: string, dia: number) => {
+    if (!isEditMode) return; // Safety lock: only allow edits when edit mode is active
     const currentStatus = escala[`${funcId}-${dia}`] || 'trabalha';
     const currentIndex = statusOpcoes.findIndex(s => s.id === currentStatus);
     const nextIndex = (currentIndex + 1) % statusOpcoes.length;
@@ -292,23 +319,27 @@ export default function App() {
 
     setEscala(prev => ({ ...prev, [`${funcId}-${dia}`]: nextStatus }));
     setIsSyncing(true);
+    setLastSyncError(null);
 
     try {
       if (nextStatus === 'trabalha') {
-         await supabase.from('escala').delete()
+        const { error } = await supabase.from('escala').delete()
           .eq('func_id', funcId)
           .eq('dia', dia)
           .eq('mes_ano', currentMesAno);
+        if (error) throw error;
       } else {
-         await supabase.from('escala').upsert({
-           func_id: funcId,
-           dia,
-           mes_ano: currentMesAno,
-           status: nextStatus
-         }, { onConflict: 'func_id,dia,mes_ano' });
+        const { error } = await supabase.from('escala').upsert({
+          func_id: funcId,
+          dia,
+          mes_ano: currentMesAno,
+          status: nextStatus
+        }, { onConflict: 'func_id,dia,mes_ano' });
+        if (error) throw error;
       }
     } catch (err) {
       console.error('Erro ao salvar escala:', err);
+      setEscala(prev => ({ ...prev, [`${funcId}-${dia}`]: currentStatus }));
       setLastSyncError('Erro ao sincronizar escala');
     } finally {
       setIsSyncing(false);
@@ -754,7 +785,31 @@ export default function App() {
               <MessageSquare className="w-4 h-4 text-indigo-600" /> Mensagens
               {threadAtual.length > 0 && <span className="absolute -top-1 -right-1 bg-rose-500 text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center">{threadAtual.length}</span>}
             </button>
-            <button onClick={() => window.print()} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold shadow-md hover:bg-indigo-700 flex items-center gap-2" translate="no">
+            <button
+              onClick={() => setIsEditMode(prev => !prev)}
+              className={`px-4 py-2 rounded-xl text-sm font-bold shadow-sm flex items-center gap-2 border transition-all duration-200 ${
+                isEditMode
+                  ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                  : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {isEditMode ? <LockOpen className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              {isEditMode ? 'Editando...' : 'Alterar Escala'}
+            </button>
+            {user.role === 'MASTER' && (
+              <button onClick={() => {
+                document.body.classList.add('print-folgas');
+                window.print();
+                document.body.classList.remove('print-folgas');
+              }} className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-bold shadow-md hover:bg-emerald-700 flex items-center gap-2" translate="no">
+                <Printer className="w-4 h-4" /> 
+                <span>Folgas</span>
+              </button>
+            )}
+            <button onClick={() => {
+                document.body.classList.remove('print-folgas');
+                window.print();
+              }} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold shadow-md hover:bg-indigo-700 flex items-center gap-2" translate="no">
               <Printer className="w-4 h-4" /> 
               <span>Imprimir</span>
             </button>
@@ -778,11 +833,11 @@ export default function App() {
         </div>
         </div>
 
-        <div className="hidden print:block text-center mt-2 mb-4">
+        <div id="print-escala" className="hidden print:block text-center mt-2 mb-4">
           <h2 className="text-lg font-black uppercase tracking-widest" translate="no">{deptoSelecionado} • {lojaSelecionada} • {format(mesSelecionado, "MMMM / yyyy", { locale: ptBR })}</h2>
         </div>
 
-        <div style={printStyles} className={`flex-1 min-h-0 bg-white rounded-2xl border ${tableBorderClass} shadow-sm overflow-hidden print:overflow-visible print:border-none print:shadow-none w-full flex flex-col print:block`}>
+        <div style={printStyles} id="print-escala-table" className={`flex-1 min-h-0 bg-white rounded-2xl border ${tableBorderClass} shadow-sm overflow-hidden print:overflow-visible print:border-none print:shadow-none w-full flex flex-col`}>
           <div className="overflow-auto flex-1 w-full print:overflow-visible">
             <table className="w-full text-sm text-left print:table-fixed border-collapse">
               <colgroup>
@@ -863,8 +918,8 @@ export default function App() {
                                  <div className="hidden print:flex items-center justify-center font-black text-black text-[12px] h-7 w-full print-status-text">
                                    {hasStatus ? status.short : ''}
                                  </div>
-                                 <button onClick={() => handleStatusClick(func.id, idx + 1)} className={`w-full h-10 print:hidden flex items-center justify-center font-bold text-xs ${status.textColor}`}>
-                                   {hasStatus ? status.short : <span className="opacity-0 group-hover/row:opacity-100 text-lg font-light">+</span>}
+                                 <button onClick={() => isEditMode && handleStatusClick(func.id, idx + 1)} className={`w-full h-10 print:hidden flex items-center justify-center font-bold text-xs ${status.textColor} ${!isEditMode ? 'cursor-default' : 'cursor-pointer'}`}>
+                                   {hasStatus ? status.short : isEditMode ? <span className="opacity-0 group-hover/row:opacity-100 text-lg font-light">+</span> : null}
                                  </button>
                                </td>
                              );
@@ -877,6 +932,28 @@ export default function App() {
               </tbody>
             </table>
           </div>
+        </div>
+
+        <div id="print-folgas" className="hidden bg-white text-black p-8">
+          <h2 className="text-2xl font-black uppercase text-center mb-6">Relatório de Folgas - {deptoSelecionado} / {lojaSelecionada} - {format(mesSelecionado, "MMMM / yyyy", { locale: ptBR })}</h2>
+          <table className="w-2/3 mx-auto text-base text-left border-collapse border border-black">
+            <thead>
+              <tr>
+                <th className="border border-black px-4 py-2 font-bold uppercase">Nome</th>
+                <th className="border border-black px-4 py-2 font-bold text-center uppercase">Folgas</th>
+              </tr>
+            </thead>
+            <tbody>
+              {funcionariosFiltrados.map(func => (
+                <tr key={func.id}>
+                  <td className="border border-black px-4 py-2">{func.nome}</td>
+                  <td className="border border-black px-4 py-2 text-center font-bold">
+                    {countFolgas(func.id)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
