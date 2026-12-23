@@ -35,6 +35,7 @@ const lojas = ['Do Sul', 'Porto Alegre', 'Porto Alegrense'];
 const statusOpcoes: StatusOption[] = [
   { id: 'trabalha', label: 'Trabalha', short: '', colorClass: 'bg-white', textColor: 'text-slate-400' },
   { id: 'folga', label: 'Folga', short: 'F', colorClass: 'bg-white', textColor: 'text-indigo-700' },
+  { id: 'folga_feriado', label: 'Folga Feriado', short: 'FF', colorClass: 'bg-slate-200', textColor: 'text-indigo-700' },
   { id: 'banco_horas', label: 'Banco de Horas', short: 'BH', colorClass: 'bg-white', textColor: 'text-violet-700' },
   { id: 'atestado', label: 'Atestado', short: 'AT', colorClass: 'bg-white', textColor: 'text-rose-700' },
   { id: 'suspensao', label: 'Suspensão', short: 'SP', colorClass: 'bg-white', textColor: 'text-amber-800' },
@@ -95,7 +96,8 @@ export default function App() {
   // Computed Values
   const currentMesAno = format(mesSelecionado, 'yyyy-MM');
   const countFolgas = (funcId: string) => {
-    return dias.filter((_, idx) => escala[`${funcId}-${idx + 1}`] === 'folga').length;
+    const statusesContagem = new Set(['folga', 'folga_feriado', 'banco_horas', 'ferias']);
+    return dias.filter((_, idx) => statusesContagem.has(escala[`${funcId}-${idx + 1}`])).length;
   };
   const currentMessageKey = `chat-${lojaSelecionada}-${deptoSelecionado}-${currentMesAno}`;
   const threadAtual = mensagens[currentMessageKey] || [];
@@ -913,8 +915,9 @@ export default function App() {
                              const status = getStatusInfo(func.id, idx + 1);
                              const hasStatus = status.id !== 'trabalha';
                              const isSunday = dia.getDay() === 0;
+                             const useSundayBg = isSunday || status.id === 'folga_feriado';
                              return (
-                               <td key={idx} className={`p-0 border-r ${tableBorderClass} text-center ${isSunday ? 'bg-slate-200 print-sunday' : 'bg-white'} col-dia print:px-0 print:w-[8.1mm]`}>
+                               <td key={idx} className={`p-0 border-r ${tableBorderClass} text-center ${useSundayBg ? 'bg-slate-200 print-sunday' : 'bg-white'} col-dia print:px-0 print:w-[8.1mm]`}>
                                  <div className="hidden print:flex items-center justify-center font-black text-black text-[12px] h-7 w-full print-status-text">
                                    {hasStatus ? status.short : ''}
                                  </div>
